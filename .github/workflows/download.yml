@@ -1,0 +1,83 @@
+name: Download from Modrinth
+
+on:
+  push:
+    paths:
+      - 'modrinth_link.txt'
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download Modrinth resource pack
+        env:
+          MODRINTH_LINK: ${{ hashFiles('modrinth_link.txt') }}
+        run: |
+          python3 << 'EOF'
+          import os, re, json, urllib.request, urllib.parse, pathlib
+
+          # خواندن لینک
+          link = pathlib.Path("modrinth_link.txt").read_text().strip()
+          # استخراج slug: https://modrinth.com/resourcepack/better-boats -> better-boats
+          m = re.search(r'modrinth\.com/(?:resourcepack|mod|datapack|shader|plugin)/([^/?#]+)', link)
+          if not m:
+              raise SystemExit(f"لینک قابل شناسایی نیست: {link}")
+          slug = m.group(1)
+
+          # خواندن نسخه ماینکرفت
+          game_version = pathlib.Path("version.txt").read_text().strip()
+
+          # فراخوانی API مادرینث برای دریافت لیست نسخه‌ها
+          api = f"https://api.modrinth.com/v2/project/{slug}/version"
+          req = urllib.request.Request(api, headers={"User-Agent": "github-actions-downloader/1.0"})
+          with urllib.request.urlopen(req) as resp:
+              versions = json.loads(resp.read())
+
+          # فیلتر کردن نسخه‌هایی که با نسخه ماینکرفت مطابقت دارند
+          matched = [v for v in versions if game_version in v.get("game_versions", [])]
+          if not matched:
+              raise SystemExit(f"نسخه‌ای مطابق با {game_version} برای {slug} پیدا نشد")
+
+          # انتخاب اولین نسخه مطابق (جدیدترین)
+          chosen = matched[0]
+
+          # یافتن فایل اصلی
+          files = chosen.get("files", [])
+          primary = next((f for f in files if f.get("primary")), files[0] if files else None)
+          if not primary:
+              raise SystemExit("فایلی برای دانلود وجود ندارد")
+
+          download_url = primary["url"]
+          filename = primary["filename"]
+
+          # دانلود
+          out_dir = pathlib.Path("downloads")
+          out_dir.mkdir(exist_ok=True)
+          out_path = out_dir / filename
+
+          print(f"در حال دانلود: {filename}")
+          req2 = urllib.request.Request(download_url, headers={"User-Agent": "github-actions-downloader/1.0"})
+          with urllib.request.urlopen(req2) as resp, open(out_path, "wb") as f:
+              f.write(resp.read())
+
+          print(f"دانلود کامل شد: {out_path}")
+          EOF
+
+      - name: Commit and push with TheAghaBanafshi identity
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "دانلود بسته منابع Modrinth: ${{ github.event.head_commit.message }}"
+          commit_user_name: "TheAghaBanafshi"
+          commit_user_email: "TheAghaBanafshi@users.noreply.github.com"
+          file_pattern: "downloads/*"
