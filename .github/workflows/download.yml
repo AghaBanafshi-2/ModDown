@@ -88,7 +88,8 @@ jobs:
               available = sorted({gv for v in versions for gv in v.get("game_versions", [])})
               print(f"⚠️ نسخه‌ی {game_version} پیدا نشد.")
               print(f"نسخه‌های موجود: {', '.join(available[:20])}")
-              sys.exit(f"نسخه‌ای مطابق با {game_version} برای {slug} پیدا نشد")
+              print("↩️ آخرین نسخه منتشرشده پروژه به عنوان fallback انتخاب می‌شود.")
+              matched = versions
 
           matched.sort(key=lambda v: v.get("date_published", ""), reverse=True)
           chosen = matched[0]
