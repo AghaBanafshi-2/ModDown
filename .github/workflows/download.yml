@@ -16,16 +16,6 @@ jobs:
   download:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git config --global protocol.version 1
-          git init
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/AghaBanafshi-2/ModDown.git"
-          git -c protocol.version=1 fetch --depth=1 origin main
-          git checkout -B main FETCH_HEAD
-
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
@@ -33,15 +23,31 @@ jobs:
 
       - name: Download Modrinth project
         id: download
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 << 'EOF'
-          import os, re, json, urllib.request, pathlib, sys, hashlib
+          import os, re, json, urllib.request, urllib.parse, pathlib, sys, hashlib, base64
 
-          link_file = pathlib.Path("modrinth_link.txt")
-          if not link_file.exists():
-              sys.exit("فایل modrinth_link.txt پیدا نشد")
+          repo = "AghaBanafshi-2/ModDown"
+          api_headers = {
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "AghaBanafshi-2/ModDown",
+          }
 
-          link = link_file.read_text(encoding="utf-8").strip()
+          def github_get_text(path):
+              req = urllib.request.Request(
+                  f"https://raw.githubusercontent.com/{repo}/main/{path}",
+                  headers={"User-Agent": "AghaBanafshi-2/ModDown"},
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return resp.read().decode("utf-8").strip()
+
+          try:
+              link = github_get_text("modrinth_link.txt")
+          except Exception as e:
+              sys.exit(f"خواندن modrinth_link.txt ناموفق بود: {e}")
           if not link:
               sys.exit("modrinth_link.txt خالی است")
 
@@ -53,11 +59,10 @@ jobs:
               sys.exit(f"لینک قابل شناسایی نیست: {link}")
           slug = m.group(1)
 
-          version_file = pathlib.Path("version.txt")
-          if not version_file.exists():
-              sys.exit("فایل version.txt پیدا نشد")
-
-          game_version = version_file.read_text(encoding="utf-8").strip()
+          try:
+              game_version = github_get_text("version.txt")
+          except Exception as e:
+              sys.exit(f"خواندن version.txt ناموفق بود: {e}")
           if not game_version:
               sys.exit("version.txt خالی است")
 
@@ -118,21 +123,42 @@ jobs:
           size_kb = len(data) / 1024
           print(f"✅ دانلود کامل شد: {out_path} ({size_kb:.1f} KB)")
 
+          encoded_path = urllib.parse.quote(out_path.as_posix(), safe="/")
+          contents_url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}"
+          sha = None
+          get_req = urllib.request.Request(contents_url + "?ref=main", headers=api_headers)
+          try:
+              with urllib.request.urlopen(get_req, timeout=30) as resp:
+                  sha = json.loads(resp.read()).get("sha")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  sys.exit(f"خطای بررسی فایل در GitHub: {e.code} - {e.reason}")
+
+          payload = {
+              "message": f"📦 دانلود {slug} برای نسخه {game_version}",
+              "content": base64.b64encode(data).decode("ascii"),
+              "branch": "main",
+          }
+          if sha:
+              payload["sha"] = sha
+
+          put_req = urllib.request.Request(
+              contents_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={**api_headers, "Content-Type": "application/json"},
+              method="PUT",
+          )
+          try:
+              with urllib.request.urlopen(put_req, timeout=120) as resp:
+                  json.loads(resp.read())
+          except urllib.error.HTTPError as e:
+              detail = e.read().decode("utf-8", "replace")
+              sys.exit(f"خطای ثبت فایل در GitHub: {e.code} - {detail}")
+
+          print(f"✅ فایل در مخزن ثبت شد: {out_path}")
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"filename={filename}\n")
               f.write(f"slug={slug}\n")
               f.write(f"game_version={game_version}\n")
           EOF
-
-      - name: Commit and push with TheAghaBanafshi identity
-        uses: stefanzweifel/git-auto-commit-action@v6
-        with:
-          branch: main
-          commit_message: "📦 دانلود ${{ steps.download.outputs.slug }} برای نسخه ${{ steps.download.outputs.game_version }}"
-          commit_user_name: "TheAghaBanafshi"
-          commit_user_email: "TheAghaBanafshi@users.noreply.github.com"
-          commit_author: "TheAghaBanafshi <TheAghaBanafshi@users.noreply.github.com>"
-          file_pattern: "downloads/*"
-          skip_dirty_check: false
-          skip_fetch: true
-          skip_checkout: true
