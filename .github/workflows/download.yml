@@ -2,8 +2,12 @@ name: Download from Modrinth
 
 on:
   push:
+    branches:
+      - main
     paths:
       - 'modrinth_link.txt'
+      - 'version.txt'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,71 +17,127 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
-      - name: Download Modrinth resource pack
-        env:
-          MODRINTH_LINK: ${{ hashFiles('modrinth_link.txt') }}
+      - name: Download Modrinth project
+        id: download
         run: |
           python3 << 'EOF'
-          import os, re, json, urllib.request, urllib.parse, pathlib
+          import os, re, json, urllib.request, pathlib, sys
 
           # خواندن لینک
-          link = pathlib.Path("modrinth_link.txt").read_text().strip()
-          # استخراج slug: https://modrinth.com/resourcepack/better-boats -> better-boats
-          m = re.search(r'modrinth\.com/(?:resourcepack|mod|datapack|shader|plugin)/([^/?#]+)', link)
+          link_file = pathlib.Path("modrinth_link.txt")
+          if not link_file.exists():
+              sys.exit("فایل modrinth_link.txt پیدا نشد")
+
+          link = link_file.read_text(encoding="utf-8").strip()
+          if not link:
+              sys.exit("modrinth_link.txt خالی است")
+
+          # استخراج slug
+          m = re.search(
+              r'modrinth\.com/(?:resourcepack|mod|datapack|shader|plugin|modpack)/([^/?#]+)',
+              link
+          )
           if not m:
-              raise SystemExit(f"لینک قابل شناسایی نیست: {link}")
+              sys.exit(f"لینک قابل شناسایی نیست: {link}")
           slug = m.group(1)
 
           # خواندن نسخه ماینکرفت
-          game_version = pathlib.Path("version.txt").read_text().strip()
+          version_file = pathlib.Path("version.txt")
+          if not version_file.exists():
+              sys.exit("فایل version.txt پیدا نشد")
 
-          # فراخوانی API مادرینث برای دریافت لیست نسخه‌ها
+          game_version = version_file.read_text(encoding="utf-8").strip()
+          if not game_version:
+              sys.exit("version.txt خالی است")
+
+          print(f"🔗 پروژه: {slug}")
+          print(f"🎯 نسخه ماینکرفت: {game_version}")
+
+          # فراخوانی API
           api = f"https://api.modrinth.com/v2/project/{slug}/version"
-          req = urllib.request.Request(api, headers={"User-Agent": "github-actions-downloader/1.0"})
-          with urllib.request.urlopen(req) as resp:
-              versions = json.loads(resp.read())
+          headers = {"User-Agent": "AghaBanafshi-2/ModDown (github-actions)"}
+          req = urllib.request.Request(api, headers=headers)
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  versions = json.loads(resp.read())
+          except urllib.error.HTTPError as e:
+              sys.exit(f"خطای API مادرینث: {e.code} - {e.reason}")
+          except Exception as e:
+              sys.exit(f"خطا در ارتباط با API: {e}")
 
-          # فیلتر کردن نسخه‌هایی که با نسخه ماینکرفت مطابقت دارند
+          if not versions:
+              sys.exit("هیچ نسخه‌ای برای این پروژه یافت نشد")
+
+          # فیلتر نسخه‌های مطابق
           matched = [v for v in versions if game_version in v.get("game_versions", [])]
           if not matched:
-              raise SystemExit(f"نسخه‌ای مطابق با {game_version} برای {slug} پیدا نشد")
+              available = sorted({gv for v in versions for gv in v.get("game_versions", [])})
+              print(f"⚠️ نسخه‌ی {game_version} پیدا نشد.")
+              print(f"نسخه‌های موجود: {', '.join(available[:20])}")
+              sys.exit(f"نسخه‌ای مطابق با {game_version} برای {slug} پیدا نشد")
 
-          # انتخاب اولین نسخه مطابق (جدیدترین)
+          # مرتب‌سازی بر اساس تاریخ انتشار (جدیدترین اول)
+          matched.sort(key=lambda v: v.get("date_published", ""), reverse=True)
           chosen = matched[0]
+
+          print(f"✅ نسخه انتخاب‌شده: {chosen.get('name', chosen.get('id'))}")
+          print(f"📅 تاریخ انتشار: {chosen.get('date_published', 'نامشخص')}")
 
           # یافتن فایل اصلی
           files = chosen.get("files", [])
-          primary = next((f for f in files if f.get("primary")), files[0] if files else None)
-          if not primary:
-              raise SystemExit("فایلی برای دانلود وجود ندارد")
+          if not files:
+              sys.exit("فایلی برای دانلود وجود ندارد")
 
+          primary = next((f for f in files if f.get("primary")), files[0])
           download_url = primary["url"]
           filename = primary["filename"]
+          expected_hash = primary.get("hashes", {}).get("sha512")
 
           # دانلود
           out_dir = pathlib.Path("downloads")
           out_dir.mkdir(exist_ok=True)
           out_path = out_dir / filename
 
-          print(f"در حال دانلود: {filename}")
-          req2 = urllib.request.Request(download_url, headers={"User-Agent": "github-actions-downloader/1.0"})
-          with urllib.request.urlopen(req2) as resp, open(out_path, "wb") as f:
-              f.write(resp.read())
+          print(f"⬇️ در حال دانلود: {filename}")
+          req2 = urllib.request.Request(download_url, headers=headers)
+          with urllib.request.urlopen(req2, timeout=120) as resp:
+              data = resp.read()
 
-          print(f"دانلود کامل شد: {out_path}")
+          # بررسی hash (اختیاری ولی توصیه‌شده)
+          if expected_hash:
+              import hashlib
+              actual = hashlib.sha512(data).hexdigest()
+              if actual != expected_hash:
+                  sys.exit("❌ هش فایل مطابقت ندارد - دانلود ناقص یا خراب")
+
+          out_path.write_bytes(data)
+          size_kb = len(data) / 1024
+          print(f"✅ دانلود کامل شد: {out_path} ({size_kb:.1f} KB)")
+
+          # خروجی برای مراحل بعدی
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"filename={filename}\n")
+              f.write(f"slug={slug}\n")
+              f.write(f"game_version={game_version}\n")
           EOF
 
       - name: Commit and push with TheAghaBanafshi identity
-        uses: stefanzweifel/git-auto-commit-action@v5
+        uses: stefanzweifel/git-auto-commit-action@v6
         with:
-          commit_message: "دانلود بسته منابع Modrinth: ${{ github.event.head_commit.message }}"
+          commit_message: "📦 دانلود ${{ steps.download.outputs.slug }} برای نسخه ${{ steps.download.outputs.game_version }}"
           commit_user_name: "TheAghaBanafshi"
           commit_user_email: "TheAghaBanafshi@users.noreply.github.com"
+          commit_author: "TheAghaBanafshi <TheAghaBanafshi@users.noreply.github.com>"
           file_pattern: "downloads/*"
+          skip_dirty_check: false
+          skip_fetch: false
+          skip_checkout: false
