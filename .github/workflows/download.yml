@@ -17,10 +17,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global protocol.version 1
+          git init
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/AghaBanafshi-2/ModDown.git"
+          git -c protocol.version=1 fetch --depth=1 origin main
+          git checkout -B main FETCH_HEAD
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -123,11 +127,12 @@ jobs:
       - name: Commit and push with TheAghaBanafshi identity
         uses: stefanzweifel/git-auto-commit-action@v6
         with:
+          branch: main
           commit_message: "📦 دانلود ${{ steps.download.outputs.slug }} برای نسخه ${{ steps.download.outputs.game_version }}"
           commit_user_name: "TheAghaBanafshi"
           commit_user_email: "TheAghaBanafshi@users.noreply.github.com"
           commit_author: "TheAghaBanafshi <TheAghaBanafshi@users.noreply.github.com>"
           file_pattern: "downloads/*"
           skip_dirty_check: false
-          skip_fetch: false
-          skip_checkout: false
+          skip_fetch: true
+          skip_checkout: true
